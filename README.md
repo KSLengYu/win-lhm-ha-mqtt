@@ -10,14 +10,14 @@ Measured on an older laptop (i5-2450M, 8 GB RAM, Windows 11, running Home Assist
 
 - Windows Defender (`MsMpEng`): 15.1% single core down to 0.6%.
 - CPU temperature: 65 °C down to 51 °C.
-- `win-lhm-ha-mqtt` process: 24 KB `.exe`, ~16 MB RAM, < 0.5% CPU.
+- `win-lhm-ha-mqtt` process: 28 KB `.exe`, ~16 MB RAM, < 0.5% CPU.
 
 ## Features
 
 - Zero external dependencies: compiles with `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` (no Python, no .NET SDK, no NuGet).
 - Native Windows sensors: CPU load (`PerformanceCounter`), RAM (`GlobalMemoryStatusEx`), disk usage (`DriveInfo`), uptime (`GetTickCount64`), and network upload/download (`NetworkInterface` byte deltas, avoiding localized adapter name encoding issues).
 - Optional `LibreHardwareMonitor` HTTP JSON reader (`http://127.0.0.1:8085/data.json`) for CPU temp (`CPU Package`, Ryzen `Tctl/Tdie`, `Core Average`, `Core Max`), CPU power, GPU temp, and GPU load.
-- Built-in MQTT 3.1.1 client with optional TLS, LWT `offline`, and Home Assistant 2026.x `default_entity_id` discovery.
+- Built-in MQTT 3.1.1 client with optional TLS, LWT `offline`, optional `sleep`/`restart`/`shutdown` command subscription (with echo dedup), and Home Assistant 2026.x `default_entity_id` discovery.
 - Runs either standalone or as a `HASS.Agent` sidecar (reusing `appsettings.json` credentials and device identifiers).
 - One retained JSON payload per tick to `<base_topic>/state`, with `en` and `zh` entity labels.
 
@@ -85,7 +85,28 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /optimize+ /target:exe /
 | `lhm` | enabled (`:8085`) | Set `enabled: false` to run without LibreHardwareMonitor. |
 | `hass_agent_appsettings` | `""` | Optional path to reuse MQTT settings from `HASS.Agent`. |
 | `sensors` | see example | Toggle individual sensors. |
+| `controls` | all `false` | Optional `sleep`, `restart`, `shutdown` MQTT buttons (10 s echo dedup). |
 | `mqtt` | required unless sidecar | `host`, `port`, `username`, `password`, `tls`. |
+
+## Power Controls and Wake-on-LAN
+
+Enable any combination of `controls.sleep`, `controls.restart`, and `controls.shutdown` in `config.json`. Because the scheduled task runs as `SYSTEM`, no extra permissions are needed.
+
+To cold-boot over LAN and shut down from one Home Assistant switch (enable Wake-on-LAN in BIOS and your NIC driver):
+
+```yaml
+wake_on_lan:
+
+switch:
+  - platform: wake_on_lan
+    name: "Windows PC Power"
+    mac: "AA-BB-CC-DD-EE-FF"
+    host: "win-pc.local"
+    turn_off:
+      service: button.press
+      target:
+        entity_id: button.win_pc_shutdown
+```
 
 ## Uninstall
 
@@ -99,8 +120,8 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -Purge
 
 - Windows only (relies on .NET Framework 4.x `csc.exe`, `PerformanceCounter`, and `kernel32.dll`).
 - Hardware temperatures and CPU power require LibreHardwareMonitor running with its HTTP server enabled; `win-lhm-ha-mqtt` does not include a kernel driver.
-- Read-only telemetry (no remote control commands like reboot or display sleep; pair with `HASS.Agent` if you need buttons).
-- MQTT client uses QoS 0 and does not subscribe to command topics.
+- Controls cover `sleep`, `restart`, and `shutdown` only (no display/audio/lock controls; pair with `HASS.Agent` if you need those).
+- Telemetry publishes at QoS 0; subscribed command handling sends `PUBACK` for QoS 1 messages.
 - Tested on Windows 11 with Intel Core i5-2450M; AMD Ryzen `Tctl/Tdie` and GPU node matching are implemented from standard LHM naming but not hardware-tested here.
 
 ## License

@@ -160,26 +160,129 @@ namespace WinLhmHaMqtt
             _lastPing = DateTime.UtcNow;
         }
 
+        public void Subscribe(string topicFilter)
+        {
+            using (var body = new MemoryStream())
+            {
+                body.WriteByte(0x00);
+                body.WriteByte(0x01); // packet id 1
+                WriteBytes(body, EncodeUtf8String(topicFilter));
+                body.WriteByte(0x00); // QoS 0
+                SendPacket(0x82, body.ToArray());
+            }
+            _lastPing = DateTime.UtcNow;
+        }
+
+        private byte[] ReadExact(int n)
+        {
+            byte[] buf = new byte[n];
+            int got = 0;
+            while (got < n)
+            {
+                int r = _stream.Read(buf, got, n - got);
+                if (r <= 0) throw new IOException("MQTT EOF");
+                got += r;
+            }
+            return buf;
+        }
+
+        private int ReadRemainingLength()
+        {
+            int multiplier = 1;
+            int value = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                int b = _stream.ReadByte();
+                if (b < 0) throw new IOException("MQTT EOF");
+                value += (b & 127) * multiplier;
+                if ((b & 128) == 0) return value;
+                multiplier *= 128;
+            }
+            throw new IOException("MQTT malformed remaining length");
+        }
+
+        public void PollIncoming(int timeoutMs, Action<string, string> onMessage)
+        {
+            if (_tcp == null || !_tcp.Connected || _stream == null) throw new IOException("MQTT disconnected");
+            if (timeoutMs < 1) timeoutMs = 1;
+
+            int header = -1;
+            if (!_useTls)
+            {
+                if (!_tcp.Client.Poll(timeoutMs * 1000, SelectMode.SelectRead))
+                {
+                    return;
+                }
+                header = _stream.ReadByte();
+                if (header < 0) throw new IOException("MQTT EOF");
+            }
+            else
+            {
+                int prevTimeout = _stream.ReadTimeout;
+                try
+                {
+                    _stream.ReadTimeout = timeoutMs;
+                    header = _stream.ReadByte();
+                    if (header < 0) throw new IOException("MQTT EOF");
+                }
+                catch (IOException ex)
+                {
+                    SocketException se = ex.InnerException as SocketException;
+                    if (se != null && se.SocketErrorCode == SocketError.TimedOut)
+                    {
+                        return;
+                    }
+                    throw;
+                }
+                finally
+                {
+                    try { _stream.ReadTimeout = prevTimeout; } catch { }
+                }
+            }
+
+            int prevReadTo = _stream.ReadTimeout;
+            try
+            {
+                _stream.ReadTimeout = 5000;
+                int rem = ReadRemainingLength();
+                byte[] body = rem > 0 ? ReadExact(rem) : new byte[0];
+                int pktType = header & 0xF0;
+                if (pktType == 0x30 && body.Length >= 2)
+                {
+                    int qos = (header >> 1) & 0x03;
+                    int topicLen = (body[0] << 8) | body[1];
+                    if (2 + topicLen <= body.Length)
+                    {
+                        string topic = Encoding.UTF8.GetString(body, 2, topicLen);
+                        int pos = 2 + topicLen;
+                        if (qos > 0)
+                        {
+                            if (pos + 2 > body.Length) return;
+                            byte pidHi = body[pos];
+                            byte pidLo = body[pos + 1];
+                            pos += 2;
+                            if (qos == 1)
+                            {
+                                SendPacket(0x40, new[] { pidHi, pidLo });
+                            }
+                        }
+                        string payload = pos < body.Length ? Encoding.UTF8.GetString(body, pos, body.Length - pos) : "";
+                        if (onMessage != null) onMessage(topic, payload);
+                    }
+                }
+            }
+            finally
+            {
+                try { _stream.ReadTimeout = prevReadTo; } catch { }
+            }
+        }
+
         public void PingIfNeeded()
         {
             if ((DateTime.UtcNow - _lastPing).TotalSeconds >= 40)
             {
                 SendPacket(0xC0, new byte[0]);
                 _lastPing = DateTime.UtcNow;
-            }
-            DrainIncoming();
-        }
-
-        private void DrainIncoming()
-        {
-            NetworkStream ns = _stream as NetworkStream;
-            if (ns != null && ns.DataAvailable)
-            {
-                byte[] tmp = new byte[256];
-                while (ns.DataAvailable)
-                {
-                    if (ns.Read(tmp, 0, tmp.Length) <= 0) break;
-                }
             }
         }
 
@@ -230,6 +333,10 @@ namespace WinLhmHaMqtt
         public bool GpuTemp = false;
         public bool GpuLoad = false;
 
+        public bool CtrlSleep = false;
+        public bool CtrlRestart = false;
+        public bool CtrlShutdown = false;
+
         public string MqttHost = "";
         public int MqttPort = 1883;
         public string MqttUser = "";
@@ -273,8 +380,13 @@ namespace WinLhmHaMqtt
         [DllImport("kernel32.dll")]
         private static extern ulong GetTickCount64();
 
+        [DllImport("powrprof.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetSuspendState(bool hibernate, bool forceCritical, bool disableWakeEvent);
+
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
         private static readonly Regex NumRegex = new Regex(@"-?\d+(\.\d+)?", RegexOptions.Compiled);
+        private static readonly Dictionary<string, DateTime> _recentCmds = new Dictionary<string, DateTime>();
 
         private static string _logPath = "";
         private static PerformanceCounter _cpuCounter;
@@ -388,6 +500,15 @@ namespace WinLhmHaMqtt
                 cfg.CpuPower = GetBool(s, "cpu_power", cfg.CpuPower);
                 cfg.GpuTemp = GetBool(s, "gpu_temp", cfg.GpuTemp);
                 cfg.GpuLoad = GetBool(s, "gpu_load", cfg.GpuLoad);
+            }
+
+            object cObj;
+            if (root.TryGetValue("controls", out cObj) && cObj is Dictionary<string, object>)
+            {
+                var c = (Dictionary<string, object>)cObj;
+                cfg.CtrlSleep = GetBool(c, "sleep", false);
+                cfg.CtrlRestart = GetBool(c, "restart", false);
+                cfg.CtrlShutdown = GetBool(c, "shutdown", false);
             }
 
             object mObj;
@@ -753,7 +874,73 @@ namespace WinLhmHaMqtt
             if (cfg.GpuTemp) pubSensor("gpu_temp", Tr(cfg, "GPU Temp", "GPU 温度"), "gpu_temp", "°C", "temperature", "measurement", "mdi:thermometer-lines");
             if (cfg.GpuLoad) pubSensor("gpu_load", Tr(cfg, "GPU Load", "GPU 负载"), "gpu_load", "%", "", "measurement", "mdi:expansion-card");
 
+            Action<string, string, string> pubButton = delegate(string slug, string name, string icon)
+            {
+                var d = new Dictionary<string, object>
+                {
+                    { "unique_id", did + "_" + slug },
+                    { "default_entity_id", "button." + b + "_" + slug },
+                    { "name", name },
+                    { "command_topic", b + "/cmd/" + slug },
+                    { "payload_press", "PRESS" },
+                    { "availability_topic", availTopic },
+                    { "payload_available", "online" },
+                    { "payload_not_available", "offline" },
+                    { "icon", icon },
+                    { "device", dev }
+                };
+                mqtt.Publish(p + "/button/" + did + "/" + slug + "/config", Json.Serialize(d), true);
+            };
+
+            if (cfg.CtrlSleep) pubButton("sleep", Tr(cfg, "Sleep", "立即休眠"), "mdi:power-sleep");
+            if (cfg.CtrlRestart) pubButton("restart", Tr(cfg, "Restart", "立即重启"), "mdi:restart");
+            if (cfg.CtrlShutdown) pubButton("shutdown", Tr(cfg, "Shut Down", "立即关机"), "mdi:power");
+
             Log("Published MQTT discovery configs under device_id=" + did + " base_topic=" + b);
+        }
+
+        private static bool IsDuplicateCmd(string cmd)
+        {
+            DateTime now = DateTime.UtcNow;
+            DateTime last;
+            if (_recentCmds.TryGetValue(cmd, out last) && (now - last).TotalSeconds < 10.0)
+            {
+                return true;
+            }
+            _recentCmds[cmd] = now;
+            return false;
+        }
+
+        private static void HandleCommand(MqttClientMini mqtt, Config cfg, string cmdPrefix, string topic, string payload)
+        {
+            if (string.IsNullOrEmpty(topic) || !topic.StartsWith(cmdPrefix, StringComparison.Ordinal)) return;
+            string cmd = topic.Substring(cmdPrefix.Length).Trim().ToLowerInvariant();
+            if (IsDuplicateCmd(cmd))
+            {
+                Log("Dedup skipped echoed cmd=" + cmd);
+                return;
+            }
+
+            if (cmd == "sleep" && cfg.CtrlSleep)
+            {
+                Log("Remote sleep requested -> publishing offline & suspending");
+                mqtt.Dispose();
+                SetSuspendState(false, false, false);
+            }
+            else if (cmd == "restart" && cfg.CtrlRestart)
+            {
+                Log("Remote restart requested -> publishing offline & rebooting");
+                mqtt.Dispose();
+                Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 0") { CreateNoWindow = true, UseShellExecute = false });
+                Environment.Exit(0);
+            }
+            else if (cmd == "shutdown" && cfg.CtrlShutdown)
+            {
+                Log("Remote shutdown requested -> publishing offline & shutting down");
+                mqtt.Dispose();
+                Process.Start(new ProcessStartInfo("shutdown.exe", "/s /t 0") { CreateNoWindow = true, UseShellExecute = false });
+                Environment.Exit(0);
+            }
         }
 
         [STAThread]
@@ -821,6 +1008,9 @@ namespace WinLhmHaMqtt
                 // Prime counters
                 SampleAll(cfg, false);
 
+                bool anyCtrl = cfg.CtrlSleep || cfg.CtrlRestart || cfg.CtrlShutdown;
+                string cmdPrefix = cfg.BaseTopic + "/cmd/";
+
                 using (var mqtt = new MqttClientMini(
                     cfg.MqttHost, cfg.MqttPort, cfg.MqttUser, cfg.MqttPass, cfg.MqttTls,
                     "win-lhm-ha-" + Slugify(cfg.DeviceId), availTopic))
@@ -835,6 +1025,11 @@ namespace WinLhmHaMqtt
                                 mqtt.Connect();
                                 mqtt.Publish(availTopic, "online", true);
                                 Log("MQTT connected to " + cfg.MqttHost + ":" + cfg.MqttPort + " tls=" + cfg.MqttTls);
+                                if (anyCtrl)
+                                {
+                                    mqtt.Subscribe(cmdPrefix + "#");
+                                    Log("Subscribed to " + cmdPrefix + "#");
+                                }
                                 if (!discovered)
                                 {
                                     PublishDiscovery(mqtt, cfg, availTopic, stateTopic);
@@ -845,6 +1040,20 @@ namespace WinLhmHaMqtt
                             var sample = SampleAll(cfg, false);
                             mqtt.Publish(stateTopic, Json.Serialize(sample), true);
                             mqtt.PingIfNeeded();
+
+                            DateTime nextTick = DateTime.UtcNow.AddSeconds(cfg.IntervalSeconds);
+                            while (DateTime.UtcNow < nextTick)
+                            {
+                                int waitMs = (int)Math.Min(500, Math.Max(50, (nextTick - DateTime.UtcNow).TotalMilliseconds));
+                                if (anyCtrl)
+                                {
+                                    mqtt.PollIncoming(waitMs, delegate(string t, string p) { HandleCommand(mqtt, cfg, cmdPrefix, t, p); });
+                                }
+                                else
+                                {
+                                    Thread.Sleep(waitMs);
+                                }
+                            }
                         }
                         catch (Exception ex)
                         {
@@ -852,9 +1061,7 @@ namespace WinLhmHaMqtt
                             try { mqtt.Dispose(); } catch { }
                             discovered = false;
                             Thread.Sleep(5000);
-                            continue;
                         }
-                        Thread.Sleep(cfg.IntervalSeconds * 1000);
                     }
                 }
             }

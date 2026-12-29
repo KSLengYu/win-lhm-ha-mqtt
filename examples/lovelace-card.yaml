@@ -48,3 +48,37 @@ cards:
         name: Disk Usage
       - entity: sensor.win_pc_uptime
         name: Uptime
+  # Optional: enable sleep/restart/shutdown in config.json controls first.
+  - type: grid
+    columns: 3
+    square: false
+    cards:
+      - type: tile
+        entity: button.win_pc_sleep
+        name: Sleep
+        icon: mdi:power-sleep
+        color: deep-orange
+      - type: tile
+        entity: button.win_pc_restart
+        name: Restart
+        icon: mdi:restart
+        color: red
+        tap_action:
+          action: call-service
+          service: button.press
+          target:
+            entity_id: button.win_pc_restart
+          confirmation:
+            text: Restart this PC?
+      - type: tile
+        entity: button.win_pc_shutdown
+        name: Shut Down
+        icon: mdi:power
+        color: red
+        tap_action:
+          action: call-service
+          service: button.press
+          target:
+            entity_id: button.win_pc_shutdown
+          confirmation:
+            text: Shut down this PC?

@@ -25,6 +25,11 @@
     "gpu_temp": false,
     "gpu_load": false
   },
+  "controls": {
+    "sleep": false,
+    "restart": false,
+    "shutdown": false
+  },
   "mqtt": {
     "host": "homeassistant.local",
     "port": 1883,

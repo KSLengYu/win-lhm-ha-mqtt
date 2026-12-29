@@ -10,14 +10,14 @@
 
 - Windows Defender（`MsMpEng`）：单核占用 15.1% 降到 0.6%。
 - CPU 温度：65 °C 降到 51 °C。
-- 程序体积 24 KB，常驻内存约 16 MB，CPU 占用低于 0.5%。
+- 程序体积 28 KB，常驻内存约 16 MB，CPU 占用低于 0.5%。
 
 ## 功能
 
 - 零第三方依赖：使用 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 直接编译（不用装 Python、.NET SDK 或 NuGet）。
 - 原生读系统指标：CPU 负载（`PerformanceCounter`）、内存（`GlobalMemoryStatusEx`）、磁盘（`DriveInfo`）、运行时间（`GetTickCount64`）和网卡上下行网速（`NetworkInterface` 字节差，不受中文网卡名编码影响）。
 - 可选读取本机 `LibreHardwareMonitor` HTTP 接口（`http://127.0.0.1:8085/data.json`）：CPU 温度（支持 `CPU Package`、Ryzen `Tctl/Tdie`、`Core Average`、`Core Max`）、CPU 功耗、GPU 温度和 GPU 负载。
-- 内置精简 MQTT 3.1.1 客户端，支持可选 TLS、遗嘱 `offline` 和 Home Assistant 2026.x 的 `default_entity_id` 自动发现。
+- 内置精简 MQTT 3.1.1 客户端，支持可选 TLS、遗嘱 `offline`、可选的 `sleep`/`restart`/`shutdown` 命令订阅（含回显去重）以及 Home Assistant 2026.x 的 `default_entity_id` 自动发现。
 - 可独立运行，也可作为 `HASS.Agent` 辅助进程复用其 `appsettings.json` 账号和设备 ID。
 - 每轮只往 `<base_topic>/state` 发 1 条保留 JSON 消息，支持 `en` / `zh` 实体名。
 
@@ -83,7 +83,28 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /optimize+ /target:exe /
 | `lhm` | 开启（`:8085`） | 设为 `enabled: false` 可不依赖 LibreHardwareMonitor。 |
 | `hass_agent_appsettings` | `""` | 可选，复用 `HASS.Agent` 的 MQTT 配置。 |
 | `sensors` | 见示例 | 逐项开关传感器。 |
+| `controls` | 全部 `false` | 可选 `sleep`、`restart`、`shutdown` 电源按钮（自带 10 秒防回显去重）。 |
 | `mqtt` | 独立模式必填 | `host`、`port`、`username`、`password`、`tls`。 |
+
+## 开关机控制与网络唤醒（Wake-on-LAN）
+
+在 `config.json` 中把需要的 `controls.sleep`、`controls.restart`、`controls.shutdown` 改为 `true` 即可。计划任务以 `SYSTEM` 运行，不需要额外配置权限。
+
+主板 BIOS 和网卡开启 Wake-on-LAN 后，可在 Home Assistant `configuration.yaml` 里把开机和关机合为一个开关：
+
+```yaml
+wake_on_lan:
+
+switch:
+  - platform: wake_on_lan
+    name: "Windows PC Power"
+    mac: "AA-BB-CC-DD-EE-FF"
+    host: "win-pc.local"
+    turn_off:
+      service: button.press
+      target:
+        entity_id: button.win_pc_shutdown
+```
 
 ## 卸载
 
@@ -97,8 +118,8 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -Purge
 
 - 仅支持 Windows（依赖 .NET Framework 4.x `csc.exe`、`PerformanceCounter` 与 `kernel32.dll`）。
 - 不自带内核驱动；温度和功耗依赖 LibreHardwareMonitor 开启 HTTP 服务。
-- 只做只读遥测，不包含关机/重启/息屏等控制按钮（需要按钮可配合 `HASS.Agent`）。
-- MQTT 仅使用 QoS 0，不订阅命令主题。
+- 控制功能目前只含 `sleep`、`restart`、`shutdown`（不含亮度/音量/锁屏，需要更多桌面控制可搭配 `HASS.Agent`）。
+- 遥测发布为 QoS 0；接收命令时对 QoS 1 消息自动回 `PUBACK`。
 - 目前在 Windows 11 + Intel i5-2450M 上实测；AMD Ryzen `Tctl/Tdie` 与独立显卡分支按 LHM 常规节点名编写，未在对应硬件上实测。
 
 ## 许可

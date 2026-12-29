@@ -27,6 +27,11 @@
     "gpu_temp": false,
     "gpu_load": false
   },
+  "controls": {
+    "sleep": false,
+    "restart": false,
+    "shutdown": false
+  },
   "mqtt": {
     "host": "",
     "port": 1883,
