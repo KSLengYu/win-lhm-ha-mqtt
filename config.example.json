@@ -1,0 +1,35 @@
+{
+  "device_name": "",
+  "device_id": "",
+  "base_topic": "",
+  "device_identifiers": [],
+  "discovery_prefix": "homeassistant",
+  "language": "en",
+  "interval_seconds": 20,
+  "drive_letter": "C",
+  "nic_name": "auto",
+  "lhm": {
+    "enabled": true,
+    "url": "http://127.0.0.1:8085/data.json"
+  },
+  "hass_agent_appsettings": "",
+  "sensors": {
+    "cpu_load": true,
+    "memory_usage": true,
+    "disk_usage": true,
+    "uptime": true,
+    "download": true,
+    "upload": true,
+    "cpu_temp": true,
+    "cpu_power": false,
+    "gpu_temp": false,
+    "gpu_load": false
+  },
+  "mqtt": {
+    "host": "homeassistant.local",
+    "port": 1883,
+    "username": "YOUR_MQTT_USER",
+    "password": "YOUR_MQTT_PASSWORD",
+    "tls": false
+  }
+}

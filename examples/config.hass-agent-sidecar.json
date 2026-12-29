@@ -1,0 +1,37 @@
+{
+  "device_name": "YOUR_PC_NAME",
+  "device_id": "hass.agent-YOUR_PC_NAME",
+  "base_topic": "win_host_lhm",
+  "device_identifiers": [
+    "hass.agent-YOUR_PC_NAME"
+  ],
+  "discovery_prefix": "homeassistant",
+  "language": "en",
+  "interval_seconds": 20,
+  "drive_letter": "C",
+  "nic_name": "auto",
+  "lhm": {
+    "enabled": true,
+    "url": "http://127.0.0.1:8085/data.json"
+  },
+  "hass_agent_appsettings": "C:\\Users\\YOUR_USERNAME\\AppData\\Local\\HASS.Agent\\Client\\config\\appsettings.json",
+  "sensors": {
+    "cpu_load": false,
+    "memory_usage": false,
+    "disk_usage": false,
+    "uptime": false,
+    "download": true,
+    "upload": true,
+    "cpu_temp": true,
+    "cpu_power": false,
+    "gpu_temp": false,
+    "gpu_load": false
+  },
+  "mqtt": {
+    "host": "",
+    "port": 1883,
+    "username": "",
+    "password": "",
+    "tls": false
+  }
+}

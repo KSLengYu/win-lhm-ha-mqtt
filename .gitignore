@@ -1,0 +1,7 @@
+config.json
+*.exe
+*.pdb
+*.log
+build/
+bin/
+.DS_Store

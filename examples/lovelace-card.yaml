@@ -1,0 +1,50 @@
+# Replace `win_pc` with your `base_topic` (defaults to lowercased hostname).
+type: grid
+visibility:
+  - condition: state
+    entity: binary_sensor.win_pc_online
+    state: "on"
+cards:
+  - type: heading
+    heading: Windows Host
+    heading_style: subtitle
+    icon: mdi:microsoft-windows
+  - type: gauge
+    entity: sensor.win_pc_cpu_load
+    name: CPU Load
+    unit: "%"
+    needle: true
+    severity:
+      green: 0
+      yellow: 60
+      red: 85
+  - type: gauge
+    entity: sensor.win_pc_memory_usage
+    name: RAM Usage
+    unit: "%"
+    needle: true
+    severity:
+      green: 0
+      yellow: 65
+      red: 88
+  - type: gauge
+    entity: sensor.win_pc_cpu_temp
+    name: CPU Temp
+    unit: "°C"
+    needle: true
+    severity:
+      green: 0
+      yellow: 70
+      red: 85
+  - type: entities
+    title: System Details
+    show_header_toggle: false
+    entities:
+      - entity: sensor.win_pc_download
+        name: Download
+      - entity: sensor.win_pc_upload
+        name: Upload
+      - entity: sensor.win_pc_disk_usage
+        name: Disk Usage
+      - entity: sensor.win_pc_uptime
+        name: Uptime
