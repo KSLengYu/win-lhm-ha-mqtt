@@ -61,5 +61,10 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 ## 更新日志
 
+- **v0.2.1**（2026-12-31）：新增与 Mac 版共用的极简「单线心跳」`brand/app.ico`（含 16/24/32/48/64/256 六个 PNG 帧），`build.ps1` 自动附加 `/win32icon`，`src/WinHaBridge.cs` 中的 `CreateAppIcon()` 优先提取内嵌图标并更新同风格回退图形；补充 Mac 姊妹仓库链接。
 - **v0.2**（2026-12-31）：新增通用单文件版 `WinHaBridge`（`src/WinHaBridge.cs`、`src/HardwareAutoDetect.cs`、`src/SystemHostBridge.cs`、`src/CommandManager.cs`、`build.ps1`），补齐 4 标签页中文 GUI、托盘、`--headless` 服务器模式、`--test-once`、LHM 硬件与物理网卡自动识别、按盘符直读磁盘、联想 WMI 自动探测、CoreAudio + WinRT SMTC `media_player`、远程按钮管理与 `HASS.Agent` 一键导入。
 - **v0.1**（2026-12-29）：首版 `src/WinLhmHaMqtt.cs` 命令行守护进程，用来替换 Windows 11 上的 `HASS.Agent` PowerShell 传感器。
+
+## 相关仓库
+
+- Apple Silicon macOS 姊妹仓库（共用图标与 MQTT 约定）：[KSLengYu/apple-silicon-ha-mqtt](https://github.com/KSLengYu/apple-silicon-ha-mqtt)

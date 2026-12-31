@@ -61,5 +61,10 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 ## Changelog
 
+- **v0.2.1** (2026-12-31): Added shared minimal single-line ECG `brand/app.ico` (16/24/32/48/64/256 PNG frames), wired `/win32icon` in `build.ps1`, and updated `CreateAppIcon()` in `src/WinHaBridge.cs` to extract the embedded icon with a matching GDI+ fallback; linked companion Mac repo.
 - **v0.2** (2026-12-31): Added `WinHaBridge` universal single-file app (`src/WinHaBridge.cs`, `src/HardwareAutoDetect.cs`, `src/SystemHostBridge.cs`, `src/CommandManager.cs`, `build.ps1`) with 4-tab GUI, tray, `--headless` server mode, `--test-once`, auto LHM hardware and physical NIC detection, direct-letter disk monitoring, optional Lenovo WMI fans/EC mode, CoreAudio + WinRT SMTC `media_player`, remote button manager, and one-click `HASS.Agent` migration.
 - **v0.1** (2026-12-29): Initial `src/WinLhmHaMqtt.cs` CLI daemon replacing `HASS.Agent` PowerShell sensors on Windows 11.
+
+## Related
+
+- Apple Silicon macOS companion (shared icon and MQTT conventions): [KSLengYu/apple-silicon-ha-mqtt](https://github.com/KSLengYu/apple-silicon-ha-mqtt)

@@ -1494,15 +1494,37 @@ namespace WinHaBridge
 
         private static Icon CreateAppIcon()
         {
+            try
+            {
+                Icon embedded = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (embedded != null) return embedded;
+            }
+            catch { }
+
             Bitmap bmp = new Bitmap(32, 32);
             using (Graphics g = Graphics.FromImage(bmp))
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Color.Transparent);
-                using (SolidBrush bg = new SolidBrush(Color.FromArgb(10, 132, 255))) g.FillEllipse(bg, 2, 2, 28, 28);
-                using (Pen p = new Pen(Color.White, 2.4f))
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                using (GraphicsPath gp = new GraphicsPath())
+                {
+                    int d = 12;
+                    gp.AddArc(1, 1, d, d, 180, 90);
+                    gp.AddArc(31 - d, 1, d, d, 270, 90);
+                    gp.AddArc(31 - d, 31 - d, d, d, 0, 90);
+                    gp.AddArc(1, 31 - d, d, d, 90, 90);
+                    gp.CloseFigure();
+                    using (SolidBrush bg = new SolidBrush(Color.FromArgb(245, 245, 247))) g.FillPath(bg, gp);
+                    using (Pen border = new Pen(Color.FromArgb(209, 213, 219), 1.2f)) g.DrawPath(border, gp);
+                }
+                using (Pen p = new Pen(Color.FromArgb(28, 28, 30), 2.4f))
                 {
                     p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
-                    g.DrawLines(p, new Point[] { new Point(7, 17), new Point(12, 17), new Point(15, 10), new Point(18, 22), new Point(21, 16), new Point(25, 16) });
+                    g.DrawLines(p, new PointF[] { new PointF(6f, 16.5f), new PointF(10f, 16.5f), new PointF(13f, 9.5f), new PointF(17f, 22.5f), new PointF(20f, 16.5f), new PointF(22.5f, 16.5f) });
+                }
+                using (SolidBrush dot = new SolidBrush(Color.FromArgb(48, 209, 88)))
+                {
+                    g.FillEllipse(dot, 24.0f, 14.3f, 4.4f, 4.4f);
                 }
             }
             return Icon.FromHandle(bmp.GetHicon());

@@ -45,7 +45,13 @@ $srcs = @(
   (Join-Path $srcDir "SystemHostBridge.cs"),
   (Join-Path $srcDir "CommandManager.cs")
 )
-$cmdArgs = @("/nologo", "/target:winexe", "/optimize+", "/codepage:65001", "/out:$OutExe") + $defines + $refs + $srcs
+$cmdArgs = @("/nologo", "/target:winexe", "/optimize+", "/codepage:65001", "/out:$OutExe")
+$icoPath = Join-Path $root "brand\app.ico"
+if (Test-Path -LiteralPath $icoPath) {
+  $cmdArgs += "/win32icon:$icoPath"
+  Write-Output "WIN32_ICON=$icoPath"
+}
+$cmdArgs += $defines + $refs + $srcs
 & $csc @cmdArgs
 Write-Output "CSC_EXIT=$LASTEXITCODE"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
