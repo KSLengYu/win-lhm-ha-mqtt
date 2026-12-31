@@ -1,40 +1,42 @@
 {
-  "device_name": "",
-  "device_id": "",
-  "base_topic": "",
-  "device_identifiers": [],
+  "device_name": "MY-WINDOWS-PC",
+  "device_slug": "my_windows_pc",
+  "device_identifiers": [
+    "winhabridge-my_windows_pc"
+  ],
   "discovery_prefix": "homeassistant",
-  "language": "en",
-  "interval_seconds": 20,
-  "drive_letter": "C",
-  "nic_name": "auto",
-  "lhm": {
+  "base_topic": "winhabridge/my_windows_pc",
+  "client_id": "winhabridge-my_windows_pc",
+  "interval_seconds": 5,
+  "lhm_url": "http://127.0.0.1:8085/data.json",
+  "enable_hardware_sensors": true,
+  "enable_lenovo_wmi": false,
+  "enable_ec_mode_control": false,
+  "enable_system_sensors": true,
+  "enable_network_throughput": true,
+  "enable_media_sync": true,
+  "enable_remote_buttons": true,
+  "network_adapter_guid": "auto",
+  "disk_drives": [
+    "C"
+  ],
+  "system_overrides": {},
+  "lan_mqtt": {
     "enabled": true,
-    "url": "http://127.0.0.1:8085/data.json"
-  },
-  "hass_agent_appsettings": "",
-  "sensors": {
-    "cpu_load": true,
-    "memory_usage": true,
-    "disk_usage": true,
-    "uptime": true,
-    "download": true,
-    "upload": true,
-    "cpu_temp": true,
-    "cpu_power": false,
-    "gpu_temp": false,
-    "gpu_load": false
-  },
-  "controls": {
-    "sleep": false,
-    "restart": false,
-    "shutdown": false
-  },
-  "mqtt": {
-    "host": "homeassistant.local",
+    "host": "192.168.1.100",
     "port": 1883,
-    "username": "YOUR_MQTT_USER",
-    "password": "YOUR_MQTT_PASSWORD",
+    "username": "mqtt_user",
+    "password": "CHANGE_ME",
     "tls": false
-  }
+  },
+  "cloud_mqtt": {
+    "enabled": false,
+    "host": "your-broker.example.com",
+    "port": 8883,
+    "username": "mqtt_user",
+    "password": "CHANGE_ME",
+    "tls": true
+  },
+  "sensors": [],
+  "commands": []
 }

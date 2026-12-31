@@ -1,127 +1,65 @@
 [English](README.md)
 
-给 Windows 10/11 接入 Home Assistant MQTT 自动发现的单文件 C# 硬件监控守护进程，直接用系统自带的 .NET Framework `csc.exe` 编译。
+给 Windows 10/11 桌面电脑和无头服务器接入 Home Assistant 的单文件 C# 工具（MQTT 自动发现）。直接用系统自带的 .NET Framework `csc.exe` 编译，不需要装 Python、Node 或 NuGet。
 
-## 解决什么问题
+## 实测占用
 
-在 `HASS.Agent` 里用 `PowershellSensor` 轮询 `LibreHardwareMonitor`（`data.json`），每隔几秒就会拉起 `powershell.exe` 并触发 Windows Defender 扫描。换成单个编译常驻程序后不再启动任何 PowerShell 子进程。
+- 桌面有头模式（Legion 5 Pro，Ultra 7 255HX + RTX 5070，Windows 11，40 个 HA 实体含硬件、系统、实时网速、SMTC `media_player`、10 个远程按钮）：单文件 `107,008` 字节，内存 `64.2 MB`（替换原 `HASS.Agent` 约 283 MB 内存加 4 个 3 秒 PowerShell 传感器）。
+- v0.1 极简命令行模式（i5-2450M，8 GB 内存，Windows 11 Hyper-V 宿主机，替换 3 个 15 秒 PowerShell 轮询）：`28 KB` 可执行文件，内存约 16 MB，Defender `MsMpEng` 从 `15.1%` 降到 `0.6%` 单核，CPU 温度从 `65 °C` 降到 `51 °C`。
 
-在一台华硕老笔记本（i5-2450M、8 GB、Windows 11、Hyper-V 跑 HAOS）上替换掉 3 个 15 秒 PowerShell 传感器并精简 `LibreHardwareMonitor` 后的实测数据：
+## 功能清单
 
-- Windows Defender（`MsMpEng`）：单核占用 15.1% 降到 0.6%。
-- CPU 温度：65 °C 降到 51 °C。
-- 程序体积 28 KB，常驻内存约 16 MB，CPU 占用低于 0.5%。
+- 桌面端 4 个中文标签页（`总览与开关`、`远程控制`、`传感器管理`、`连接与日志`），关窗口自动缩到右下角托盘，双击快捷方式通过 `%LOCALAPPDATA%\WinHaBridge.show` 跨 UAC 唤醒已有窗口。
+- `--headless` 无头模式，不加载 WinForms 和托盘，适合服务器 `SYSTEM` 开机自启。
+- `--test-once` 自检模式，输出一次本机硬件、系统状态、网卡和联想 WMI 探测 JSON。
+- 自动扫描 LHM（`http://127.0.0.1:8085/data.json`）里的 Intel/AMD CPU、NVIDIA/AMD/Intel 显卡、NVMe/SATA 硬盘、内存温度、电池功率和主板风扇。
+- 自动选活跃物理网卡（跳过 VMware、Hyper-V vEthernet、Radmin、VPN、蓝牙、回环网卡）并上报实时下载/上传速率（`kB/s`）。
+- 按盘符直接读取 `disk_drives`（默认 `["C"]`），不调用 `DriveInfo.GetDrives()`，避免挂起的虚拟盘或云盘卡死进程。
+- 启动时探测联想拯救者 `root\WMI`，检测到就开双风扇转速和 EC 性能档位（`select.<slug>_ec_mode`），其他主板自动隐藏禁用。
+- 原生 Win32/CoreAudio 采集 CPU 负载、内存、前台窗口、启动时间、主频、电量和音量；WinRT SMTC 同步 `media_player` 播放状态、封面缩略图和播放/音量控制，兼容 `hass_agent` 的 MQTT 媒体主题。
+- 内置远程按钮（锁屏、静音、关屏、亮屏、睡眠、休眠、重启、关机、自定义 `sendkeys` / `run_app`），支持一键从旧 `HASS.Agent` 的 `appsettings.json`、`sensors.json`、`commands.json` 导入并沿用原 `unique_id`，避免 HA 里产生 `_2` 重复实体。
+- 局域网 MQTT 优先，断线自动切公网 Cloud TLS 备用，每 60 秒探测局域网恢复并自动切回。
 
-## 功能
+## 安装与使用
 
-- 零第三方依赖：使用 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 直接编译（不用装 Python、.NET SDK 或 NuGet）。
-- 原生读系统指标：CPU 负载（`PerformanceCounter`）、内存（`GlobalMemoryStatusEx`）、磁盘（`DriveInfo`）、运行时间（`GetTickCount64`）和网卡上下行网速（`NetworkInterface` 字节差，不受中文网卡名编码影响）。
-- 可选读取本机 `LibreHardwareMonitor` HTTP 接口（`http://127.0.0.1:8085/data.json`）：CPU 温度（支持 `CPU Package`、Ryzen `Tctl/Tdie`、`Core Average`、`Core Max`）、CPU 功耗、GPU 温度和 GPU 负载。
-- 内置精简 MQTT 3.1.1 客户端，支持可选 TLS、遗嘱 `offline`、可选的 `sleep`/`restart`/`shutdown` 命令订阅（含回显去重）以及 Home Assistant 2026.x 的 `default_entity_id` 自动发现。
-- 可独立运行，也可作为 `HASS.Agent` 辅助进程复用其 `appsettings.json` 账号和设备 ID。
-- 每轮只往 `<base_topic>/state` 发 1 条保留 JSON 消息，支持 `en` / `zh` 实体名。
-
-## 配置步骤
-
-### 1. 可选：开启 LibreHardwareMonitor 网页服务
-
-如果只需要 CPU 负载、内存、磁盘、运行时间和网速，可跳过这一步（把 `lhm.enabled` 设为 `false`）。
-
-如果要读温度或 CPU 功耗，在 LibreHardwareMonitor 里打开 Remote Web Server（默认端口 `8085`）。想降低 LHM 内存和避免唤醒独显，可参考 `examples/LibreHardwareMonitor.minimal.config`（只留 CPU 传感器和 `8085` 端口）。
-
-### 2. 安装
-
-用管理员权限打开 PowerShell：
+### 1. 只编译不安装
 
 ```powershell
-git clone https://github.com/KSLengYu/win-lhm-ha-mqtt.git
-cd win-lhm-ha-mqtt
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-运行 `install.ps1` 会把 `src\WinLhmHaMqtt.cs` 编译到 `C:\ProgramData\win-lhm-ha-mqtt\win-lhm-ha-mqtt.exe`，复制 `config.example.json` 为 `C:\ProgramData\win-lhm-ha-mqtt\config.json`（权限仅限 `SYSTEM` 和 `Administrators`），并注册 `SYSTEM` 开机计划任务 `\WinLhmHaMqtt`。
+会在仓库根目录生成 `WinHaBridge.exe`。加 `-OutExe C:\路径\WinHaBridge.exe` 可以指定输出路径。
 
-### 3. 修改配置
+### 2. 安装为自启任务
 
-编辑 `C:\ProgramData\win-lhm-ha-mqtt\config.json`：
-
-**独立模式**（默认模板）：填入 `mqtt.host`、`mqtt.username`、`mqtt.password`；`device_name`、`device_id`、`base_topic` 留空则自动按主机名生成。
-
-**搭配 `HASS.Agent` 模式**（参考 `examples/config.hass-agent-sidecar.json`）：
-
-1. 删掉 `HASS.Agent` `sensors.json` 里原本的 `PowershellSensor`。
-2. 把 `hass_agent_appsettings` 指向你的 `HASS.Agent\Client\config\appsettings.json`（运行时自动读取账号密码和设备名）。
-3. 关掉重复的原生项（`cpu_load`、`memory_usage`、`disk_usage`、`uptime` 设为 `false`），只开 `cpu_temp`、`download`、`upload`。
-
-启动任务：
+管理员 PowerShell 运行：
 
 ```powershell
-Start-ScheduledTask -TaskName WinLhmHaMqtt
+# 桌面电脑：图形界面 + 托盘（登录后 --minimized）
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Mode Desktop
+
+# 7×24 服务器：纯后台无窗口（开机 SYSTEM --headless）
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Mode Server
 ```
 
-日志在 `C:\ProgramData\win-lhm-ha-mqtt\win-lhm-ha-mqtt.log`。
+安装后在 `C:\ProgramData\WinHaBridge\config.json` 填写 MQTT 地址和账号密码（桌面模式也可以直接在界面里改）。如果只要 v0.1 极简命令行版，仓库里仍保留了 `src\WinLhmHaMqtt.cs`。
 
-## 调试单次采样（不连 MQTT）
-
-```powershell
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /optimize+ /target:exe /out:test.exe /r:System.Web.Extensions.dll src\WinLhmHaMqtt.cs
-.\test.exe --config C:\ProgramData\win-lhm-ha-mqtt\config.json --once
-```
-
-## 配置字段
-
-| 字段 | 默认值 | 说明 |
-| --- | --- | --- |
-| `device_name` | 主机名 | Home Assistant 显示名称。 |
-| `device_id` | `win_lhm_<host>` | MQTT 自动发现设备 ID。 |
-| `base_topic` | `<host>` | 主题前缀（`<base_topic>/state`、`<base_topic>/availability`）。 |
-| `device_identifiers` | `[device_id]` | 复用现有 `HASS.Agent` 设备时填写其标识符。 |
-| `language` | `en` | `en` 或 `zh` 实体名称。 |
-| `interval_seconds` | `20` | 采样与上报间隔（最小 5 秒）。 |
-| `drive_letter` | `C` | `disk_usage` 监控的盘符。 |
-| `nic_name` | `auto` | 网卡名模糊匹配，或 `auto` 自动选流量最大的在线网卡。 |
-| `lhm` | 开启（`:8085`） | 设为 `enabled: false` 可不依赖 LibreHardwareMonitor。 |
-| `hass_agent_appsettings` | `""` | 可选，复用 `HASS.Agent` 的 MQTT 配置。 |
-| `sensors` | 见示例 | 逐项开关传感器。 |
-| `controls` | 全部 `false` | 可选 `sleep`、`restart`、`shutdown` 电源按钮（自带 10 秒防回显去重）。 |
-| `mqtt` | 独立模式必填 | `host`、`port`、`username`、`password`、`tls`。 |
-
-## 开关机控制与网络唤醒（Wake-on-LAN）
-
-在 `config.json` 中把需要的 `controls.sleep`、`controls.restart`、`controls.shutdown` 改为 `true` 即可。计划任务以 `SYSTEM` 运行，不需要额外配置权限。
-
-主板 BIOS 和网卡开启 Wake-on-LAN 后，可在 Home Assistant `configuration.yaml` 里把开机和关机合为一个开关：
-
-```yaml
-wake_on_lan:
-
-switch:
-  - platform: wake_on_lan
-    name: "Windows PC Power"
-    mac: "AA-BB-CC-DD-EE-FF"
-    host: "win-pc.local"
-    turn_off:
-      service: button.press
-      target:
-        entity_id: button.win_pc_shutdown
-```
-
-## 卸载
+### 3. 卸载
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
-# 连同 config.json 一起删除：
-powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -Purge
+# 如需连带删除 C:\ProgramData\WinHaBridge，加 -RemoveData
 ```
 
-## 局限
+## 已知局限
 
-- 仅支持 Windows（依赖 .NET Framework 4.x `csc.exe`、`PerformanceCounter` 与 `kernel32.dll`）。
-- 不自带内核驱动；温度和功耗依赖 LibreHardwareMonitor 开启 HTTP 服务。
-- 控制功能目前只含 `sleep`、`restart`、`shutdown`（不含亮度/音量/锁屏，需要更多桌面控制可搭配 `HASS.Agent`）。
-- 遥测发布为 QoS 0；接收命令时对 QoS 1 消息自动回 `PUBACK`。
-- 目前在 Windows 11 + Intel i5-2450M 上实测；AMD Ryzen `Tctl/Tdie` 与独立显卡分支按 LHM 常规节点名编写，未在对应硬件上实测。
+- 编译 WinRT SMTC 媒体同步需要本机装有 Windows 10/11 SDK 的 `Windows.winmd`（`build.ps1` 会自动查找 `C:\Program Files (x86)\Windows Kits\10\UnionMetadata\<版本号>\Windows.winmd`；没有时自动退回为纯媒体键控制）。
+- 联想 WMI 双风扇和 EC 性能档位只对支持 `LENOVO_OTHER_METHOD` / `LENOVO_GAMEZONE_DATA` 的拯救者机型生效。
+- 基于 .NET Framework 4.x `csc.exe`（C# 5.0 语法）。
+- 界面目前只有中文。
+- TLS 连接默认走系统受信任证书链，自签证书需要先导入 Windows 受信任根证书。
 
-## 许可
+## 更新日志
 
-MIT
+- **v0.2**（2026-12-31）：新增通用单文件版 `WinHaBridge`（`src/WinHaBridge.cs`、`src/HardwareAutoDetect.cs`、`src/SystemHostBridge.cs`、`src/CommandManager.cs`、`build.ps1`），补齐 4 标签页中文 GUI、托盘、`--headless` 服务器模式、`--test-once`、LHM 硬件与物理网卡自动识别、按盘符直读磁盘、联想 WMI 自动探测、CoreAudio + WinRT SMTC `media_player`、远程按钮管理与 `HASS.Agent` 一键导入。
+- **v0.1**（2026-12-29）：首版 `src/WinLhmHaMqtt.cs` 命令行守护进程，用来替换 Windows 11 上的 `HASS.Agent` PowerShell 传感器。

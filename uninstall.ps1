@@ -1,21 +1,19 @@
 param(
-    [switch]$Purge
+  [string]$InstallDir = "C:\ProgramData\WinHaBridge",
+  [switch]$RemoveData
 )
-
 $ErrorActionPreference = "Continue"
-$taskName = "WinLhmHaMqtt"
-$installDir = "C:\ProgramData\win-lhm-ha-mqtt"
 
-Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-Stop-Process -Name "win-lhm-ha-mqtt" -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 500
+Get-Process -Name "WinHaBridge" -EA 0 | Stop-Process -Force -EA 0
+Unregister-ScheduledTask -TaskName "WinHaBridge" -Confirm:$false -EA 0
+Unregister-ScheduledTask -TaskName "WinLhmHaMqtt" -Confirm:$false -EA 0
 
-if ($Purge) {
-    Remove-Item -Path $installDir -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host "Removed $taskName and $installDir."
+$lnkPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "WinHaBridge HA Config.lnk"
+if (Test-Path -LiteralPath $lnkPath) { Remove-Item -LiteralPath $lnkPath -Force -EA 0 }
+
+if ($RemoveData -and (Test-Path -LiteralPath $InstallDir)) {
+  Remove-Item -LiteralPath $InstallDir -Recurse -Force -EA 0
+  Write-Output "Removed $InstallDir"
 } else {
-    Remove-Item -Path (Join-Path $installDir "win-lhm-ha-mqtt.exe") -Force -ErrorAction SilentlyContinue
-    Remove-Item -Path (Join-Path $installDir "win-lhm-ha-mqtt.log") -Force -ErrorAction SilentlyContinue
-    Write-Host "Removed $taskName binary and log. Kept config.json in $installDir (pass -Purge to delete)."
+  Write-Output "Stopped WinHaBridge and removed scheduled tasks. Config kept in $InstallDir (pass -RemoveData to delete)."
 }
