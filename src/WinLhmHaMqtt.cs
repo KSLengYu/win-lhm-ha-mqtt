@@ -18,6 +18,7 @@ namespace WinLhmHaMqtt
 {
     internal sealed class MqttClientMini : IDisposable
     {
+        private const int MaxPacketBytes = 1024 * 1024;
         private readonly string _host;
         private readonly int _port;
         private readonly string _user;
@@ -27,7 +28,10 @@ namespace WinLhmHaMqtt
         private readonly string _availTopic;
         private TcpClient _tcp;
         private Stream _stream;
+        private bool _healthy;
         private DateTime _lastPing = DateTime.UtcNow;
+
+        public Action<string> OnLog;
 
         public bool IsConnected
         {
@@ -74,8 +78,16 @@ namespace WinLhmHaMqtt
                 WriteVarLength(ms, body.Length);
                 if (body.Length > 0) ms.Write(body, 0, body.Length);
                 byte[] pkt = ms.ToArray();
-                _stream.Write(pkt, 0, pkt.Length);
-                _stream.Flush();
+                try
+                {
+                    _stream.Write(pkt, 0, pkt.Length);
+                    _stream.Flush();
+                }
+                catch
+                {
+                    _healthy = false;
+                    throw;
+                }
             }
         }
 
@@ -141,10 +153,12 @@ namespace WinLhmHaMqtt
                 if (r <= 0) throw new IOException("MQTT CONNACK EOF");
                 got += r;
             }
-            if (ack[0] != 0x20 || ack[3] != 0x00)
+            if (ack[0] != 0x20 || ack[1] != 0x02 || ack[3] != 0x00)
             {
-                throw new IOException("MQTT CONNECT rejected rc=" + ack[3]);
+                _healthy = false;
+                throw new IOException("MQTT CONNECT rejected rc=" + ack[3] + " remLen=" + ack[1]);
             }
+            _healthy = true;
             _lastPing = DateTime.UtcNow;
         }
 
@@ -170,7 +184,54 @@ namespace WinLhmHaMqtt
                 body.WriteByte(0x00); // QoS 0
                 SendPacket(0x82, body.ToArray());
             }
-            _lastPing = DateTime.UtcNow;
+
+            int prevReadTo = _stream.ReadTimeout;
+            try
+            {
+                _stream.ReadTimeout = 5000;
+                for (int tries = 0; tries < 16; tries++)
+                {
+                    int hdr = _stream.ReadByte();
+                    if (hdr < 0)
+                    {
+                        _healthy = false;
+                        throw new IOException("MQTT SUBACK EOF");
+                    }
+                    int rem = ReadRemainingLength();
+                    if (rem > MaxPacketBytes)
+                    {
+                        _healthy = false;
+                        throw new IOException("MQTT packet too large: " + rem);
+                    }
+                    byte[] resp = rem > 0 ? ReadExact(rem) : new byte[0];
+                    if ((hdr & 0xF0) == 0x90)
+                    {
+                        if (resp.Length < 3 || resp[0] != 0x00 || resp[1] != 0x01)
+                        {
+                            _healthy = false;
+                            throw new IOException("MQTT malformed SUBACK");
+                        }
+                        if (resp[2] == 0x80)
+                        {
+                            _healthy = false;
+                            throw new IOException("MQTT SUBSCRIBE rejected for " + topicFilter);
+                        }
+                        _lastPing = DateTime.UtcNow;
+                        return;
+                    }
+                }
+                _healthy = false;
+                throw new IOException("MQTT SUBACK not received");
+            }
+            catch
+            {
+                _healthy = false;
+                throw;
+            }
+            finally
+            {
+                try { if (_stream != null) _stream.ReadTimeout = prevReadTo; } catch { }
+            }
         }
 
         private byte[] ReadExact(int n)
@@ -180,7 +241,11 @@ namespace WinLhmHaMqtt
             while (got < n)
             {
                 int r = _stream.Read(buf, got, n - got);
-                if (r <= 0) throw new IOException("MQTT EOF");
+                if (r <= 0)
+                {
+                    _healthy = false;
+                    throw new IOException("MQTT EOF");
+                }
                 got += r;
             }
             return buf;
@@ -193,15 +258,20 @@ namespace WinLhmHaMqtt
             for (int i = 0; i < 4; i++)
             {
                 int b = _stream.ReadByte();
-                if (b < 0) throw new IOException("MQTT EOF");
+                if (b < 0)
+                {
+                    _healthy = false;
+                    throw new IOException("MQTT EOF");
+                }
                 value += (b & 127) * multiplier;
                 if ((b & 128) == 0) return value;
                 multiplier *= 128;
             }
+            _healthy = false;
             throw new IOException("MQTT malformed remaining length");
         }
 
-        public void PollIncoming(int timeoutMs, Action<string, string> onMessage)
+        public void PollIncoming(int timeoutMs, Action<string, string, bool> onMessage)
         {
             if (_tcp == null || !_tcp.Connected || _stream == null) throw new IOException("MQTT disconnected");
             if (timeoutMs < 1) timeoutMs = 1;
@@ -214,7 +284,11 @@ namespace WinLhmHaMqtt
                     return;
                 }
                 header = _stream.ReadByte();
-                if (header < 0) throw new IOException("MQTT EOF");
+                if (header < 0)
+                {
+                    _healthy = false;
+                    throw new IOException("MQTT EOF");
+                }
             }
             else
             {
@@ -223,7 +297,11 @@ namespace WinLhmHaMqtt
                 {
                     _stream.ReadTimeout = timeoutMs;
                     header = _stream.ReadByte();
-                    if (header < 0) throw new IOException("MQTT EOF");
+                    if (header < 0)
+                    {
+                        _healthy = false;
+                        throw new IOException("MQTT EOF");
+                    }
                 }
                 catch (IOException ex)
                 {
@@ -232,24 +310,41 @@ namespace WinLhmHaMqtt
                     {
                         return;
                     }
+                    _healthy = false;
                     throw;
                 }
                 finally
                 {
-                    try { _stream.ReadTimeout = prevTimeout; } catch { }
+                    try { if (_stream != null) _stream.ReadTimeout = prevTimeout; } catch { }
                 }
             }
+
+            string pubTopic = null;
+            string pubPayload = null;
+            bool pubRetain = false;
+            bool hasPublish = false;
 
             int prevReadTo = _stream.ReadTimeout;
             try
             {
                 _stream.ReadTimeout = 5000;
                 int rem = ReadRemainingLength();
+                if (rem > MaxPacketBytes)
+                {
+                    _healthy = false;
+                    throw new IOException("MQTT packet too large: " + rem);
+                }
                 byte[] body = rem > 0 ? ReadExact(rem) : new byte[0];
                 int pktType = header & 0xF0;
                 if (pktType == 0x30 && body.Length >= 2)
                 {
                     int qos = (header >> 1) & 0x03;
+                    bool retain = (header & 0x01) != 0;
+                    if (qos == 3)
+                    {
+                        _healthy = false;
+                        throw new IOException("MQTT invalid QoS 3");
+                    }
                     int topicLen = (body[0] << 8) | body[1];
                     if (2 + topicLen <= body.Length)
                     {
@@ -261,24 +356,47 @@ namespace WinLhmHaMqtt
                             byte pidHi = body[pos];
                             byte pidLo = body[pos + 1];
                             pos += 2;
+                            if (qos == 2)
+                            {
+                                if (OnLog != null) OnLog("Ignored unsupported QoS 2 PUBLISH on " + topic);
+                                return;
+                            }
                             if (qos == 1)
                             {
                                 SendPacket(0x40, new[] { pidHi, pidLo });
                             }
                         }
-                        string payload = pos < body.Length ? Encoding.UTF8.GetString(body, pos, body.Length - pos) : "";
-                        if (onMessage != null) onMessage(topic, payload);
+                        pubTopic = topic;
+                        pubPayload = pos < body.Length ? Encoding.UTF8.GetString(body, pos, body.Length - pos) : "";
+                        pubRetain = retain;
+                        hasPublish = true;
                     }
                 }
             }
+            catch (IOException)
+            {
+                _healthy = false;
+                throw;
+            }
+            catch (SocketException)
+            {
+                _healthy = false;
+                throw;
+            }
             finally
             {
-                try { _stream.ReadTimeout = prevReadTo; } catch { }
+                try { if (_stream != null) _stream.ReadTimeout = prevReadTo; } catch { }
+            }
+
+            if (hasPublish && onMessage != null)
+            {
+                onMessage(pubTopic, pubPayload, pubRetain);
             }
         }
 
         public void PingIfNeeded()
         {
+            if (!IsConnected) throw new IOException("MQTT disconnected");
             if ((DateTime.UtcNow - _lastPing).TotalSeconds >= 40)
             {
                 SendPacket(0xC0, new byte[0]);
@@ -290,7 +408,7 @@ namespace WinLhmHaMqtt
         {
             try
             {
-                if (_stream != null && _tcp != null && _tcp.Connected)
+                if (_healthy && _stream != null && _tcp != null && _tcp.Connected)
                 {
                     if (!string.IsNullOrEmpty(_availTopic))
                     {
@@ -300,6 +418,7 @@ namespace WinLhmHaMqtt
                 }
             }
             catch { }
+            _healthy = false;
             try { if (_stream != null) _stream.Dispose(); } catch { }
             try { if (_tcp != null) _tcp.Close(); } catch { }
             _stream = null;
@@ -381,15 +500,22 @@ namespace WinLhmHaMqtt
         private static extern ulong GetTickCount64();
 
         [DllImport("powrprof.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool SetSuspendState(bool hibernate, bool forceCritical, bool disableWakeEvent);
+        [return: MarshalAs(UnmanagedType.U1)]
+        private static extern bool SetSuspendState(
+            [MarshalAs(UnmanagedType.U1)] bool hibernate,
+            [MarshalAs(UnmanagedType.U1)] bool forceCritical,
+            [MarshalAs(UnmanagedType.U1)] bool disableWakeEvent);
 
+        private const long MaxLogBytes = 1048576L;
+        private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
         private static readonly Regex NumRegex = new Regex(@"-?\d+(\.\d+)?", RegexOptions.Compiled);
+        private static readonly Regex GpuArcRegex = new Regex(@"\barc\b", RegexOptions.Compiled);
         private static readonly Dictionary<string, DateTime> _recentCmds = new Dictionary<string, DateTime>();
 
         private static string _logPath = "";
         private static PerformanceCounter _cpuCounter;
+        private static DateTime _cpuCounterRetryAfter = DateTime.MinValue;
         private static string _prevNicId;
         private static long _prevRx;
         private static long _prevTx;
@@ -409,10 +535,16 @@ namespace WinLhmHaMqtt
             {
                 string dir = Path.GetDirectoryName(_logPath);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                if (File.Exists(_logPath) && new FileInfo(_logPath).Length >= MaxLogBytes)
+                {
+                    string backupPath = _logPath + ".1";
+                    if (File.Exists(backupPath)) File.Delete(backupPath);
+                    File.Move(_logPath, backupPath);
+                }
                 File.AppendAllText(
                     _logPath,
                     "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + msg + Environment.NewLine,
-                    Encoding.UTF8
+                    Utf8NoBom
                 );
             }
             catch { }
@@ -458,10 +590,14 @@ namespace WinLhmHaMqtt
             }
 
             var root = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+            if (root == null)
+            {
+                throw new InvalidDataException("Config JSON is empty or null: " + path);
+            }
             cfg.DeviceName = GetStr(root, "device_name", "");
-            cfg.DeviceId = GetStr(root, "device_id", "");
-            cfg.BaseTopic = GetStr(root, "base_topic", "");
-            cfg.DiscoveryPrefix = GetStr(root, "discovery_prefix", "homeassistant").TrimEnd('/');
+            cfg.DeviceId = GetStr(root, "device_id", "").Trim('/').Trim();
+            cfg.BaseTopic = GetStr(root, "base_topic", "").Trim('/').Trim();
+            cfg.DiscoveryPrefix = GetStr(root, "discovery_prefix", "homeassistant").Trim('/').Trim();
             cfg.Language = GetStr(root, "language", "en").ToLowerInvariant();
             cfg.IntervalSeconds = Math.Max(5, GetInt(root, "interval_seconds", 20));
             cfg.DriveLetter = GetStr(root, "drive_letter", "C").Substring(0, 1).ToUpperInvariant();
@@ -511,14 +647,18 @@ namespace WinLhmHaMqtt
                 cfg.CtrlShutdown = GetBool(c, "shutdown", false);
             }
 
+            bool hasPort = false;
+            bool hasTls = false;
             object mObj;
             if (root.TryGetValue("mqtt", out mObj) && mObj is Dictionary<string, object>)
             {
                 var m = (Dictionary<string, object>)mObj;
                 cfg.MqttHost = GetStr(m, "host", "");
+                hasPort = m.ContainsKey("port") && m["port"] != null;
                 cfg.MqttPort = GetInt(m, "port", 1883);
                 cfg.MqttUser = GetStr(m, "username", "");
                 cfg.MqttPass = GetStr(m, "password", "");
+                hasTls = m.ContainsKey("tls") && m["tls"] != null;
                 cfg.MqttTls = GetBool(m, "tls", false);
             }
 
@@ -527,16 +667,21 @@ namespace WinLhmHaMqtt
             {
                 var ha = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(cfg.HassAgentAppSettings, Encoding.UTF8));
                 if (string.IsNullOrEmpty(cfg.MqttHost)) cfg.MqttHost = GetStr(ha, "MqttAddress", "");
-                if (cfg.MqttPort == 1883) cfg.MqttPort = GetInt(ha, "MqttPort", 1883);
+                if (!hasPort) cfg.MqttPort = GetInt(ha, "MqttPort", cfg.MqttPort);
                 if (string.IsNullOrEmpty(cfg.MqttUser)) cfg.MqttUser = GetStr(ha, "MqttUsername", "");
                 if (string.IsNullOrEmpty(cfg.MqttPass)) cfg.MqttPass = GetStr(ha, "MqttPassword", "");
-                if (!cfg.MqttTls) cfg.MqttTls = GetBool(ha, "MqttUseTls", false);
+                if (!hasTls) cfg.MqttTls = GetBool(ha, "MqttUseTls", cfg.MqttTls);
                 string haDev = GetStr(ha, "DeviceName", "");
                 if (string.IsNullOrEmpty(cfg.DeviceName) && !string.IsNullOrEmpty(haDev)) cfg.DeviceName = haDev;
                 if (cfg.DeviceIdentifiers.Count == 0 && !string.IsNullOrEmpty(haDev))
                 {
                     cfg.DeviceIdentifiers.Add("hass.agent-" + haDev);
                 }
+            }
+
+            if (cfg.MqttPort < 1 || cfg.MqttPort > 65535)
+            {
+                throw new InvalidDataException("Invalid mqtt.port: " + cfg.MqttPort);
             }
 
             string hostName = Environment.MachineName;
@@ -574,15 +719,26 @@ namespace WinLhmHaMqtt
             string curGroup = group;
 
             string textLower = text.ToLowerInvariant();
-            if (textLower.Contains("nvidia") || textLower.Contains("radeon") || textLower.Contains("arc ") || textLower.Contains("geforce"))
+            if (textLower.Contains("nvidia") ||
+                textLower.Contains("radeon") ||
+                textLower.Contains("geforce") ||
+                textLower.Contains("uhd graphics") ||
+                textLower.Contains("hd graphics") ||
+                textLower.Contains("iris") ||
+                (textLower.Contains("intel") && textLower.Contains("graphics")) ||
+                GpuArcRegex.IsMatch(textLower))
             {
                 curHw = "gpu";
             }
-            else if (textLower.Contains("intel") && !textLower.Contains("ethernet") && !textLower.Contains("graphics") && string.IsNullOrEmpty(hwKind))
+            else if (textLower.Contains("intel") &&
+                (textLower.Contains("core") || textLower.Contains("xeon") || textLower.Contains("pentium") ||
+                 textLower.Contains("celeron") || textLower.Contains("atom") || textLower.Contains("processor") ||
+                 textLower.Contains("cpu")) &&
+                string.IsNullOrEmpty(hwKind))
             {
                 curHw = "cpu";
             }
-            else if (textLower.Contains("amd") && textLower.Contains("ryzen"))
+            else if ((textLower.Contains("amd") && textLower.Contains("ryzen")) || textLower.Contains("threadripper"))
             {
                 curHw = "cpu";
             }
@@ -599,7 +755,7 @@ namespace WinLhmHaMqtt
                     if (text == "GPU Core" && !m.GpuTemp.HasValue) m.GpuTemp = ParseValueNumber(val);
                     else if (text == "GPU Hot Spot" && !m.GpuTemp.HasValue) m.GpuTemp = ParseValueNumber(val);
                 }
-                else
+                else if (curHw == "cpu")
                 {
                     if (text == "CPU Package") m.CpuTemp = ParseValueNumber(val);
                     else if ((text.Contains("Tctl") || text.Contains("Tdie")) && !m.CpuTemp.HasValue) m.CpuTemp = ParseValueNumber(val);
@@ -607,7 +763,7 @@ namespace WinLhmHaMqtt
                     else if (text == "Core Max" && !m.CpuTemp.HasValue) m.CpuTemp = ParseValueNumber(val);
                 }
             }
-            else if (curGroup == "Powers" && val.IndexOf("W", StringComparison.OrdinalIgnoreCase) >= 0)
+            else if (curGroup == "Powers" && curHw == "cpu" && val.IndexOf("W", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 if (text == "CPU Package" && !m.CpuPower.HasValue) m.CpuPower = ParseValueNumber(val);
             }
@@ -632,11 +788,15 @@ namespace WinLhmHaMqtt
             if (!cfg.CpuTemp && !cfg.CpuPower && !cfg.GpuTemp && !cfg.GpuLoad) return m;
             try
             {
-                using (var wc = new WebClient())
+                var req = (HttpWebRequest)WebRequest.Create(cfg.LhmUrl);
+                req.Proxy = null;
+                req.Timeout = 5000;
+                req.ReadWriteTimeout = 5000;
+                using (var resp = req.GetResponse())
+                using (var stream = resp.GetResponseStream())
+                using (var sr = new StreamReader(stream, Encoding.UTF8))
                 {
-                    wc.Encoding = Encoding.UTF8;
-                    wc.Proxy = null;
-                    string raw = wc.DownloadString(cfg.LhmUrl);
+                    string raw = sr.ReadToEnd();
                     object obj = Json.DeserializeObject(raw);
                     WalkLhmNode(obj, "", "", m);
                 }
@@ -657,6 +817,9 @@ namespace WinLhmHaMqtt
             {
                 NetworkInterface chosen = null;
                 long bestTraffic = -1;
+                long bestRx = 0;
+                long bestTx = 0;
+                bool haveBestStats = false;
                 bool useAuto = string.IsNullOrEmpty(preferred) || string.Equals(preferred, "auto", StringComparison.OrdinalIgnoreCase);
 
                 foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
@@ -678,20 +841,37 @@ namespace WinLhmHaMqtt
                     if (ni.Name.IndexOf("VMnet", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         ni.Name.IndexOf("Default Switch", StringComparison.OrdinalIgnoreCase) >= 0) continue;
 
-                    var st = ni.GetIPv4Statistics();
-                    long total = st.BytesReceived + st.BytesSent;
-                    if (total > bestTraffic)
+                    try
                     {
-                        bestTraffic = total;
-                        chosen = ni;
+                        var st = ni.GetIPStatistics();
+                        long rxCur = st.BytesReceived;
+                        long txCur = st.BytesSent;
+                        long total = rxCur + txCur;
+                        if (total > bestTraffic)
+                        {
+                            bestTraffic = total;
+                            bestRx = rxCur;
+                            bestTx = txCur;
+                            haveBestStats = true;
+                            chosen = ni;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("NIC skip " + ni.Name + ": " + ex.Message);
                     }
                 }
                 if (chosen == null) return;
 
                 nicUsed = chosen.Name;
-                var stats = chosen.GetIPv4Statistics();
-                long rx = stats.BytesReceived;
-                long tx = stats.BytesSent;
+                long rx = bestRx;
+                long tx = bestTx;
+                if (!haveBestStats)
+                {
+                    var stats = chosen.GetIPStatistics();
+                    rx = stats.BytesReceived;
+                    tx = stats.BytesSent;
+                }
                 DateTime now = DateTime.UtcNow;
 
                 if (_prevNicId == chosen.Id && _prevNicTs != DateTime.MinValue)
@@ -699,8 +879,8 @@ namespace WinLhmHaMqtt
                     double dt = (now - _prevNicTs).TotalSeconds;
                     if (dt > 0.2 && rx >= _prevRx && tx >= _prevTx)
                     {
-                        dlKbs = Math.Round((rx - _prevRx) / dt / 1024.0, 1);
-                        ulKbs = Math.Round((tx - _prevTx) / dt / 1024.0, 1);
+                        dlKbs = Math.Round((rx - _prevRx) / dt / 1000.0, 1);
+                        ulKbs = Math.Round((tx - _prevTx) / dt / 1000.0, 1);
                     }
                 }
                 _prevNicId = chosen.Id;
@@ -729,18 +909,31 @@ namespace WinLhmHaMqtt
         {
             var data = new Dictionary<string, object>();
 
-            if (cfg.CpuLoad)
+            if (cfg.CpuLoad && DateTime.UtcNow >= _cpuCounterRetryAfter)
             {
-                if (_cpuCounter == null)
+                try
                 {
-                    _cpuCounter = new PerformanceCounter("Processor", "% Processor Time", "_Total", true);
-                    _cpuCounter.NextValue();
-                    if (waitForDelta) Thread.Sleep(400);
+                    if (_cpuCounter == null)
+                    {
+                        _cpuCounter = new PerformanceCounter("Processor", "% Processor Time", "_Total", true);
+                        _cpuCounter.NextValue();
+                        if (waitForDelta) Thread.Sleep(400);
+                    }
+                    double cpu = Math.Round(_cpuCounter.NextValue(), 1);
+                    if (cpu < 0.0) cpu = 0.0;
+                    if (cpu > 100.0) cpu = 100.0;
+                    data["cpu_load"] = cpu;
                 }
-                double cpu = Math.Round(_cpuCounter.NextValue(), 1);
-                if (cpu < 0.0) cpu = 0.0;
-                if (cpu > 100.0) cpu = 100.0;
-                data["cpu_load"] = cpu;
+                catch (Exception ex)
+                {
+                    Log("CPU counter error: " + ex.Message);
+                    if (_cpuCounter != null)
+                    {
+                        try { _cpuCounter.Dispose(); } catch { }
+                        _cpuCounter = null;
+                    }
+                    _cpuCounterRetryAfter = DateTime.UtcNow.AddSeconds(60);
+                }
             }
 
             if (cfg.MemoryUsage)
@@ -850,7 +1043,7 @@ namespace WinLhmHaMqtt
                         { "default_entity_id", "sensor." + b + "_" + slug },
                         { "name", name },
                         { "state_topic", stateTopic },
-                        { "value_template", "{{ value_json." + field + " }}" },
+                        { "value_template", "{{ value_json.get('" + field + "') }}" },
                         { "availability_topic", availTopic },
                         { "payload_available", "online" },
                         { "payload_not_available", "offline" },
@@ -911,30 +1104,45 @@ namespace WinLhmHaMqtt
             return false;
         }
 
-        private static void HandleCommand(MqttClientMini mqtt, Config cfg, string cmdPrefix, string topic, string payload)
+        private static void HandleCommand(MqttClientMini mqtt, Config cfg, string cmdPrefix, string topic, string payload, bool retain)
         {
             if (string.IsNullOrEmpty(topic) || !topic.StartsWith(cmdPrefix, StringComparison.Ordinal)) return;
+            if (retain)
+            {
+                Log("Ignored retained cmd=" + topic);
+                return;
+            }
+            if (!string.Equals((payload ?? "").Trim(), "PRESS", StringComparison.Ordinal)) return;
+
             string cmd = topic.Substring(cmdPrefix.Length).Trim().ToLowerInvariant();
+            bool enabled = (cmd == "sleep" && cfg.CtrlSleep) ||
+                           (cmd == "restart" && cfg.CtrlRestart) ||
+                           (cmd == "shutdown" && cfg.CtrlShutdown);
+            if (!enabled) return;
+
             if (IsDuplicateCmd(cmd))
             {
-                Log("Dedup skipped echoed cmd=" + cmd);
+                Log("Dedup skipped cmd=" + cmd);
                 return;
             }
 
-            if (cmd == "sleep" && cfg.CtrlSleep)
+            if (cmd == "sleep")
             {
                 Log("Remote sleep requested -> publishing offline & suspending");
                 mqtt.Dispose();
-                SetSuspendState(false, false, false);
+                if (!SetSuspendState(false, false, false))
+                {
+                    Log("SetSuspendState failed err=" + Marshal.GetLastWin32Error());
+                }
             }
-            else if (cmd == "restart" && cfg.CtrlRestart)
+            else if (cmd == "restart")
             {
                 Log("Remote restart requested -> publishing offline & rebooting");
                 mqtt.Dispose();
                 Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 0") { CreateNoWindow = true, UseShellExecute = false });
                 Environment.Exit(0);
             }
-            else if (cmd == "shutdown" && cfg.CtrlShutdown)
+            else if (cmd == "shutdown")
             {
                 Log("Remote shutdown requested -> publishing offline & shutting down");
                 mqtt.Dispose();
@@ -963,8 +1171,18 @@ namespace WinLhmHaMqtt
                 else if (args[i] == "--out" && i + 1 < args.Length) outFile = args[++i];
             }
 
-            Config cfg = LoadConfig(configPath);
             _logPath = Path.Combine(exeDir, "win-lhm-ha-mqtt.log");
+            Config cfg;
+            try
+            {
+                cfg = LoadConfig(configPath);
+            }
+            catch (Exception ex)
+            {
+                Log("Config error: " + ex.Message);
+                if (once) Console.Error.WriteLine("Config error: " + ex.Message);
+                return 1;
+            }
 
             if (once)
             {
@@ -987,15 +1205,6 @@ namespace WinLhmHaMqtt
                 return 1;
             }
 
-            try
-            {
-                if (File.Exists(_logPath) && new FileInfo(_logPath).Length > 1048576)
-                {
-                    File.WriteAllText(_logPath, "", Encoding.UTF8);
-                }
-            }
-            catch { }
-
             bool createdNew;
             using (var mutex = new Mutex(true, @"Global\WinLhmHaMqtt_" + Slugify(cfg.DeviceId), out createdNew))
             {
@@ -1015,6 +1224,7 @@ namespace WinLhmHaMqtt
                     cfg.MqttHost, cfg.MqttPort, cfg.MqttUser, cfg.MqttPass, cfg.MqttTls,
                     "win-lhm-ha-" + Slugify(cfg.DeviceId), availTopic))
                 {
+                    mqtt.OnLog = Log;
                     bool discovered = false;
                     while (true)
                     {
@@ -1039,15 +1249,16 @@ namespace WinLhmHaMqtt
 
                             var sample = SampleAll(cfg, false);
                             mqtt.Publish(stateTopic, Json.Serialize(sample), true);
-                            mqtt.PingIfNeeded();
 
                             DateTime nextTick = DateTime.UtcNow.AddSeconds(cfg.IntervalSeconds);
                             while (DateTime.UtcNow < nextTick)
                             {
+                                mqtt.PingIfNeeded();
                                 int waitMs = (int)Math.Min(500, Math.Max(50, (nextTick - DateTime.UtcNow).TotalMilliseconds));
                                 if (anyCtrl)
                                 {
-                                    mqtt.PollIncoming(waitMs, delegate(string t, string p) { HandleCommand(mqtt, cfg, cmdPrefix, t, p); });
+                                    mqtt.PollIncoming(waitMs, delegate(string t, string p, bool r) { HandleCommand(mqtt, cfg, cmdPrefix, t, p, r); });
+                                    if (!mqtt.IsConnected) break;
                                 }
                                 else
                                 {
